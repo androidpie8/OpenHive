@@ -32,7 +32,7 @@ from ..swarm.roles import ROLES
 from ..tools.files import WORKSPACE_DIR
 from .approval_card import ApprovalCard
 from .cursor_overlay import CursorOverlay
-from .dialogs import ServerSettingsDialog
+from .dialogs import ProPlanDialog, ServerSettingsDialog
 from .swarm_canvas import SwarmCanvas
 from .tray import TrayController
 from .theme import (
@@ -195,8 +195,9 @@ class OpenHiveApp(ctk.CTk):
             "add Team Tasks, or let them work during computer idle time. Speech bubbles appear above their cursors on the desktop."
         )
         if bool(self.config.get("free_time_enabled", False)) and not self.swarm.guard.kill_event.is_set():
-            self.swarm.set_free_time(True)
-            self.sw_free_time.select() if hasattr(self, "sw_free_time") else None
+            ok_ft, _ft_msg = self.swarm.set_free_time(True)
+            if hasattr(self, "sw_free_time"):
+                self.sw_free_time.select() if ok_ft else self.sw_free_time.deselect()
         if bool(self.config.get("no_disturb_background_mode", False)) and hasattr(self, "sw_no_disturb"):
             try:
                 self.sw_no_disturb.select()
@@ -226,8 +227,10 @@ class OpenHiveApp(ctk.CTk):
         # --- Row 0: Brand + backend controls
         brand = ctk.CTkFrame(bar, fg_color="transparent")
         brand.grid(row=0, column=0, padx=(12, 14), pady=(10, 4), sticky="w")
-        ctk.CTkLabel(brand, text="⬢ HiveMind", font=_font(20, "bold"), text_color=CYAN).pack(anchor="w")
-        ctk.CTkLabel(brand, text="Swarm Mission Control", font=_font(10), text_color=TEXT_MUTED).pack(anchor="w")
+        ctk.CTkLabel(brand, text="⬢ OpenHive", font=_font(20, "bold"), text_color=CYAN).pack(anchor="w")
+        self.lbl_plan = ctk.CTkLabel(brand, text="Swarm Mission Control", font=_font(10), text_color=TEXT_MUTED)
+        self.lbl_plan.pack(anchor="w")
+        self.refresh_plan_badge()
 
         ctk.CTkLabel(bar, text="AI Backend", font=_font(11), text_color=TEXT_MUTED).grid(row=0, column=1, padx=(4, 4))
         prov = str(self.config.get("provider", "geniex"))
@@ -538,9 +541,16 @@ class OpenHiveApp(ctk.CTk):
         self.sw_free_time.pack(side="right")
         Tooltip(
             self.sw_free_time,
-            "Free-Time Mode: when nothing is assigned, your teammates may do whatever they want on the computer "
+            "Free-Time Mode (Pro $15/month): when nothing is assigned, your teammates may do whatever they want on the computer "
             "(explore, create art/notes/code, research, tinker, team up on fun projects). Kill switch always works.",
         )
+        self.btn_plan = ctk.CTkButton(
+            toggles, text="Upgrade · Pro $15/mo", width=150, height=26, font=_font(10, "bold"),
+            fg_color="#7C3AED", hover_color="#6D28D9", command=self.open_plan_dialog,
+        )
+        self.btn_plan.pack(side="right", padx=(0, 10))
+        Tooltip(self.btn_plan, "Choose your plan tier: Pro ($15/month) or Test (Free).")
+        self._refresh_plan_button()
         self.chat_box = ctk.CTkTextbox(tab, fg_color=BG_INPUT, font=_font(11), text_color=TEXT, wrap="word")
         self.chat_box.grid(row=1, column=0, sticky="nsew", padx=6, pady=4)
         self.chat_box.configure(state="disabled")
@@ -1318,12 +1328,93 @@ class OpenHiveApp(ctk.CTk):
         self._send_chat()
         return "break"
 
-    def _on_free_time_toggle(self) -> None:
-        enabled = bool(self.sw_free_time.get())
-        if enabled and not self.swarm.guard.kill_event.is_set():
-            if self._tray_hint_shown and self.state() == "withdrawn":
-                # turning on from tray-less context: no modal surprises
+    def _on_no_disturb_toggle(self) -> None:
+        enabled = bool(self.sw_no_disturb.get())
+        self.config.set("no_disturb_background_mode", enabled)
+        msg = (
+            "No-disturb mode ON — teammates will stick to background work (files/web/scripts/chat) and avoid mouse/keyboard."
+            if enabled
+            else "No-disturb mode OFF — teammates may use desktop mouse/keyboard controls again."
+        )
+        self._toast_status(msg)
+        self._append_chat_system(msg)
+
+    def refresh_plan_badge(self) -> None:
+        from ..plan import PRO_PRICE, is_pro
+
+        if not hasattr(self, "lbl_plan"):
+            return
+        if is_pro(self.config):
+            self.lbl_plan.configure(text=f"★ Pro {PRO_PRICE} · All Pro abilities unlocked", text_color=AMBER)
+        else:
+            self.lbl_plan.configure(text=f"Test (Free) · Upgrade to Pro {PRO_PRICE}", text_color=TEXT_MUTED)
+
+    def _refresh_plan_button(self) -> None:
+        from ..plan import is_pro
+
+        if not hasattr(self, "btn_plan"):
+            return
+        try:
+            if is_pro(self.config):
+                self.btn_plan.configure(text="★ Pro Mode ACTIVE ($15/mo)", fg_color="#15803D", hover_color="#166534")
+            else:
+                self.btn_plan.configure(text="Upgrade · Pro $15/mo", fg_color="#7C3AED", hover_color="#6D28D9")
+        except Exception:
+            pass
+
+    def set_plan_tier(self, tier: str) -> None:
+        from ..plan import PRO_PRICE, is_pro, label_for_tier
+
+        tier = "pro" if str(tier).strip().lower() == "pro" else "test"
+        self.config.set("plan_tier", tier)
+        if tier != "pro":
+            self.swarm.set_free_time(False)
+            if hasattr(self, "sw_free_time"):
+                try:
+                    self.sw_free_time.deselect()
+                except Exception:
+                    pass
+        self.refresh_plan_badge()
+        self._refresh_plan_button()
+        try:
+            win = getattr(self, "_settings_win", None)
+            if win is not None and win.winfo_exists() and hasattr(win, "om_plan"):
+                win.om_plan.set(label_for_tier(tier))
+                win._on_plan_dropdown_change(win.om_plan.get())
+        except Exception:
+            pass
+        msg = (
+            f"Pro Mode active ({PRO_PRICE}) — Free-Time, Website, Coding, Gaming, and Building abilities unlocked."
+            if is_pro(self.config)
+            else "Switched to Test (Free) — Pro abilities locked. Switch back to Pro anytime via the Plan button."
+        )
+        self._toast_status(msg)
+        self._append_chat_system(("⭐ " if is_pro(self.config) else "ℹ ") + msg)
+
+    def open_plan_dialog(self) -> None:
+        win = getattr(self, "_plan_win", None)
+        if win is not None:
+            try:
+                if win.winfo_exists():
+                    win.lift()
+                    win.focus()
+                    return
+            except Exception:
                 pass
+        self._plan_win = ProPlanDialog(self, self)
+
+    def _on_free_time_toggle(self) -> None:
+        from ..plan import is_pro
+
+        enabled = bool(self.sw_free_time.get())
+        if enabled and not is_pro(self.config):
+            ok, msg = self.swarm.set_free_time(True)
+            if not ok:
+                self.sw_free_time.deselect()
+            self._toast_status(msg)
+            self._append_chat_system("🛑 " + msg)
+            return
+        if enabled and not self.swarm.guard.kill_event.is_set() and self.state() != "withdrawn":
             mode = str(self.config.get("approval_mode", "autopilot"))
             if mode != "autopilot":
                 ask = messagebox.askyesno(
@@ -1338,8 +1429,13 @@ class OpenHiveApp(ctk.CTk):
                     self.om_approval.set("Autopilot (all auto)")
                     self._update_mode_desc("autopilot")
         ok, msg = self.swarm.set_free_time(enabled)
+        if not ok:
+            try:
+                self.sw_free_time.deselect()
+            except Exception:
+                pass
         self._toast_status(msg)
-        self._append_chat_system(("🎮 " if enabled else "🛑 ") + msg)
+        self._append_chat_system(("🎮 " if ok and enabled else "🛑 ") + msg)
 
     def _add_task_clicked(self) -> None:
         title = self.task_entry.get().strip()
@@ -1471,6 +1567,7 @@ class OpenHiveApp(ctk.CTk):
 
     def _configure_feed_tags(self) -> None:
         tb = self.feed_box._textbox
+        tb.tag_configure("bold", font=(FONT_FAMILY, 11, "bold"))
         for tag, color in [
             ("ts", TEXT_DIM), ("user_msg", CYAN), ("thought", "#C4B5FD"),
             ("tool_call", AMBER), ("tool_result", "#CBD5E1"), ("report", GREEN),

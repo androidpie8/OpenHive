@@ -73,8 +73,12 @@ DEFAULTS: dict[str, Any] = {
     "cursor_bubble_seconds": 6.0,
     "no_disturb_background_mode": False,  # when true, agents avoid desktop mouse/keyboard control and do background-only work
 
+    # Plan tier: Pro ($15/month) unlocks Free-Time Mode, Website access, Coding, Gaming & Building abilities.
+    # This is the Pro-tier build, so Pro is active by default; switch to "test" for the free tier.
+    "plan_tier": "pro",  # pro | test
+
     # Free-Time Mode: when there is nothing assigned, teammates may pursue their own interests on the PC
-    "free_time_enabled": False,  # opt-in toggle (Team Chat tab / Settings)
+    "free_time_enabled": False,  # opt-in toggle (Team Chat tab / Settings; Pro plan only)
     "free_time_interval_sec": 240,  # cooldown between autonomous free-time waves
     "free_time_max_agents": 2,  # how many idle teammates join each free-time wave / auto-seeded crew size
 

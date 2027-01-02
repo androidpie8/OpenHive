@@ -229,9 +229,9 @@ class CursorHub:
                     wob_x = math.cos(ph) * 120 + math.sin(ph * 0.37) * 60
                     wob_y = math.sin(ph * 0.83) * 85
                     c["tx"], c["ty"] = clamp_point(c["home_x"] + wob_x, c["home_y"] + wob_y)
-                elif not active:
-                    # Drift slowly toward home when idle (smoothly settle, don't freeze mid-air abruptly)
-                    pass
+                elif not active and now - c["last_real_ts"] > 6.0:
+                    # Drift slowly toward home when idle so cursors don't pile up on the last click
+                    c["tx"], c["ty"] = c["home_x"], c["home_y"]
 
                 dx = c["tx"] - c["x"]
                 dy = c["ty"] - c["y"]

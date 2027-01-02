@@ -5,8 +5,7 @@ The main OpenHive 1.0 desktop app/orchestrator/UI is currently implemented in **
 
 ## Components
 - cpp/ - C++ helper (Windows-friendly console utility / integration point)
-- 
-ust/ - Rust helper (fast native utility / integration point)
+- rust/ - Rust helper (fast native utility / integration point)
 - java/ - Java helper (cross-platform utility / integration point)
 
 These are provided as source code so the project includes Python + C++ + Rust + Java components and remains open source (BSD-3-Clause).

@@ -765,13 +765,20 @@ def build_desktop_tools() -> list[Tool]:
         risk="read", category="desktop", func=ocr_screen,
     ))
 
-    def click_text(text_query: str, occurrence: int = 1, double: bool = False, region_only_window: str = "") -> str:
+    def click_text(
+        text_query: str,
+        occurrence: int = 1,
+        double: bool = False,
+        region_only_window: str = "",
+        _context: AgentContext | None = None,
+    ) -> str:
         try:
             # Optionally focus a window first so its text is on screen
             if region_only_window:
                 w, _ = _find_window(region_only_window)
                 if w:
-                    _bring_to_front(w["hwnd"])
+                    with physical_input(_context, action=f"focus {w['title'][:26]}"):
+                        _bring_to_front(w["hwnd"])
                     x, y, width, height = w["x"], w["y"], w["w"], w["h"]
                     img, ox, oy = _grab_image(x, y, width, height)
                 else:
@@ -791,10 +798,15 @@ def build_desktop_tools() -> list[Tool]:
             return f"Only found {len(matches)} occurrence(s) of '{text_query}', not #{occurrence}."
         target = matches[idx]
         cx, cy = target["cx"] + ox, target["cy"] + oy
-        if double:
-            pyautogui.doubleClick(cx, cy)
-        else:
-            pyautogui.click(cx, cy)
+        if cx <= 8 and cy <= 8:
+            return "Refused: OCR target is inside the top-left corner PyAutoGUI failsafe zone."
+        _note_cursor(_context, cx, cy, f"{'double-click' if double else 'click'} \"{target['text'][:20]}\"")
+        with physical_input(_context, action=f"click text '{target['text'][:20]}'"):
+            if double:
+                pyautogui.doubleClick(cx, cy)
+            else:
+                pyautogui.click(cx, cy)
+            time.sleep(0.1)
         return f"Clicked OCR-detected text \"{target['text']}\" at ({cx}, {cy})."
 
     tools.append(Tool(

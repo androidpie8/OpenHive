@@ -13,6 +13,7 @@ send2trash
 pynput
 psutil
 pypdf
+pystray
 winrt-runtime
 winrt-Windows.Media.Ocr
 winrt-Windows.Graphics.Imaging

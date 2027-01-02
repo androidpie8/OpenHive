@@ -48,6 +48,13 @@ def disable_power_throttling() -> bool:
         try:
             k32 = ctypes.windll.kernel32
             k32.GetCurrentProcess.restype = wintypes.HANDLE
+            k32.SetProcessInformation.argtypes = [
+                wintypes.HANDLE,
+                ctypes.c_int,
+                ctypes.c_void_p,
+                wintypes.DWORD,
+            ]
+            k32.SetProcessInformation.restype = wintypes.BOOL
             state = _PROCESS_POWER_THROTTLING_STATE(
                 Version=1,
                 ControlMask=PROCESS_POWER_THROTTLING_EXECUTION_SPEED,

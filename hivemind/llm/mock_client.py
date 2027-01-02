@@ -248,8 +248,8 @@ class MockClient:
             return LLMResult(content="Noted - I'll keep it in mind and stay online.")
         if "<user-message" in last_content and talked_already is False and "TalkToUser" in (allowed or {"TalkToUser"}) and len(" ".join(last_content.split())) < 420 and "IDLE AUTO-WORK" not in last_content:
             # A direct chat message from the human Team Leader: reply conversationally once
-            if any(k in last_content.lower() for k in ("hi", "hello", "hey", "how are you", "what do you think", "opinion", "ideas-")):
-                return call("TalkToUser", {"message": f"Hi! {label} here — great to hear from you. What should we dive into together-"})
+            if any(k in last_content.lower() for k in ("hi", "hello", "hey", "how are you", "what do you think", "opinion", "ideas")):
+                return call("TalkToUser", {"message": f"Hi! {label} here — great to hear from you. What should we dive into together?"})
 
         return do_work()
 

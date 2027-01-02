@@ -10,6 +10,8 @@ from ..llm.ollama_client import OllamaClient
 from ..npu import GenieXServer
 from .theme import ACCENT, ACCENT_HOVER, AMBER, BG_CARD, BG_DARK, BG_INPUT, BG_PANEL, BORDER, CYAN, FONT_FAMILY, GREEN, RED_DARK, TEXT, TEXT_MUTED
 
+FONT = (FONT_FAMILY, 11)
+
 
 class ServerSettingsDialog(ctk.CTkToplevel):
     def __init__(self, master, app) -> None:
@@ -19,7 +21,7 @@ class ServerSettingsDialog(ctk.CTkToplevel):
         self.swarm = app.swarm
         self.geniex: GenieXServer = app.geniex_server
 
-        self.title("HiveMind — AI Backend, NPU & Safety Settings")
+        self.title("OpenHive — AI Backend, NPU & Safety Settings")
         self.geometry("820x720")
         self.minsize(780, 640)
         self.configure(fg_color=BG_DARK)
@@ -224,13 +226,59 @@ class ServerSettingsDialog(ctk.CTkToplevel):
             self.cb_free_time.select()
         self.cb_free_time.grid(row=15, column=0, columnspan=2, sticky="w", padx=12, pady=6)
 
-        ctk.CTkButton(sform, text="Save Swarm & Safety Settings", fg_color=ACCENT, hover_color=ACCENT_HOVER, height=36, command=self._save_swarm).grid(row=15, column=0, columnspan=2, pady=14, padx=12)
+        self.cb_no_disturb = ctk.CTkCheckBox(sform, text="No-disturb background mode: avoid mouse/keyboard and window switching", text_color=TEXT, fg_color=ACCENT)
+        if self.config.get("no_disturb_background_mode", False):
+            self.cb_no_disturb.select()
+        self.cb_no_disturb.grid(row=16, column=0, columnspan=2, sticky="w", padx=12, pady=6)
+
+        from ..plan import PRO_LABEL, PRO_PRICE, TEST_LABEL, label_for_tier
+
+        ctk.CTkLabel(sform, text="Plan (tier option):", font=FONT, text_color=TEXT_MUTED).grid(row=17, column=0, sticky="w", padx=12, pady=(10, 6))
+        plan_row = ctk.CTkFrame(sform, fg_color="transparent")
+        plan_row.grid(row=17, column=1, sticky="ew", padx=12, pady=(10, 6))
+        self.om_plan = ctk.CTkOptionMenu(
+            plan_row, values=[PRO_LABEL, TEST_LABEL], width=190, fg_color=BG_INPUT, button_color=ACCENT,
+            command=self._on_plan_dropdown_change,
+        )
+        self.om_plan.set(label_for_tier(str(self.config.get("plan_tier", "pro"))))
+        self.om_plan.pack(side="left")
+        ctk.CTkLabel(
+            plan_row,
+            text=f"Pro {PRO_PRICE} unlocks all 5 abilities listed above. Stored on this PC.",
+            font=("Segoe UI", 10), text_color=TEXT_MUTED, wraplength=320, justify="left",
+        ).pack(side="left", padx=(10, 0))
+        self._on_plan_dropdown_change(self.om_plan.get())
+
+        ctk.CTkButton(sform, text="Save Swarm & Safety Settings", fg_color=ACCENT, hover_color=ACCENT_HOVER, height=36, command=self._save_swarm).grid(row=18, column=0, columnspan=2, pady=14, padx=12)
 
         ctk.CTkLabel(
             t_swarm,
             text="Safety layers always active:\n• Approval Inbox gates every non-internal tool action (per Approval Mode).\n• pyautogui corner failsafe: slamming mouse to top-left (0,0) halts input tools.\n• STOP SWARM button + Ctrl+Alt+S kills all spawned script processes immediately.\n• Deletes via file tools go to Windows Recycle Bin (recoverable).",
             text_color=TEXT_MUTED, justify="left", wraplength=740,
         ).pack(anchor="w", padx=14, pady=(4, 10))
+
+    def _on_plan_dropdown_change(self, label: str) -> None:
+        try:
+            from ..plan import tier_from_label
+            if tier_from_label(label) == "pro":
+                self.cb_free_time.configure(state="normal")
+            else:
+                self.cb_free_time.deselect()
+                self.cb_free_time.configure(state="disabled")
+        except Exception:
+            pass
+
+    def _on_max_agents_change(self, value: float) -> None:
+        try:
+            self.lbl_max_agents.configure(text=str(max(1, min(64, int(round(float(value)))))))
+        except Exception:
+            pass
+
+    def _on_cursor_count_change(self, value: float) -> None:
+        try:
+            self.lbl_cursor_count.configure(text=str(max(0, min(80, int(round(float(value)))))))
+        except Exception:
+            pass
 
     def _row_entry(self, parent, row: int, label: str, default: str) -> ctk.CTkEntry:
         ctk.CTkLabel(parent, text=label, text_color=TEXT).grid(row=row, column=0, sticky="w", padx=12, pady=6)
@@ -401,7 +449,11 @@ class ServerSettingsDialog(ctk.CTkToplevel):
         cursors_on = bool(self.cb_cursors.get())
         idle_auto = bool(self.cb_idle_auto.get())
         keep_awake = bool(self.cb_keep_awake.get())
-        free_time = bool(self.cb_free_time.get())
+        from ..plan import label_for_tier, tier_from_label
+
+        plan_tier = tier_from_label(self.om_plan.get())
+        asked_free_time = bool(self.cb_free_time.get())
+        free_time = asked_free_time and plan_tier == "pro"
         no_disturb = bool(self.cb_no_disturb.get())
         try:
             max_cursors = max(0, min(80, int(float(self.sl_cursor_count.get()))))
@@ -430,6 +482,7 @@ class ServerSettingsDialog(ctk.CTkToplevel):
             "keep_awake_enabled": keep_awake,
             "launch_at_startup": startup_on,
             "start_with_windows": startup_on,
+            "plan_tier": plan_tier,
             "free_time_enabled": free_time,
             "no_disturb_background_mode": no_disturb,
         })
@@ -459,18 +512,114 @@ class ServerSettingsDialog(ctk.CTkToplevel):
             self.swarm.set_free_time(free_time)
         except Exception:
             pass
-        self.app._toast_status("Swarm & safety settings saved.")
+        try:
+            if hasattr(self.app, "sw_no_disturb"):
+                if no_disturb:
+                    self.app.sw_no_disturb.select()
+                else:
+                    self.app.sw_no_disturb.deselect()
+        except Exception:
+            pass
+        try:
+            if hasattr(self.app, "sw_free_time"):
+                if self.swarm.free_time_enabled:
+                    self.app.sw_free_time.select()
+                else:
+                    self.app.sw_free_time.deselect()
+        except Exception:
+            pass
+        try:
+            if hasattr(self.app, "refresh_plan_badge"):
+                self.app.refresh_plan_badge()
+            if hasattr(self.app, "_refresh_plan_button"):
+                self.app._refresh_plan_button()
+        except Exception:
+            pass
+        if plan_tier != "pro" and asked_free_time:
+            self.app._toast_status("Saved on Test (Free) — Free-Time Mode stays off until Pro ($15/month) is selected.")
+        else:
+            self.app._toast_status(f"Swarm & safety settings saved. Plan: {label_for_tier(plan_tier)}")
 
-    def _save_keys(self) -> None:
-        self.config.update({
-            "brave_api_key": self.e_brave.get().strip(),
-            "github_pat": self.e_gh.get().strip(),
-            "ms_graph_token": self.e_ms.get().strip(),
-        })
-        self.app._toast_status("API keys saved.")
 
-    def _save_desktop(self) -> None:
-        self.config.update({
-            "desktop_poll_ms": _int(self.e_poll.get(), 250, 5000, 1000),
-        })
-        self.app._toast_status("Desktop settings saved.")
+class ProPlanDialog(ctk.CTkToplevel):
+    """One-click Pro ($15/month) vs Test (Free) tier switcher for the main window."""
+
+    def __init__(self, master, app) -> None:
+        super().__init__(master)
+        from ..plan import PRO_CAPABILITY_DETAILS, PRO_INCLUDES, PRO_PRICE
+
+        self.app = app
+        self.config = app.config
+        self.swarm = app.swarm
+
+        self.title("OpenHive Pro — $15/month")
+        self.geometry("660x600")
+        self.minsize(600, 540)
+        self.configure(fg_color=BG_DARK)
+        self.transient(master)
+        self.grab_set()
+
+        head = ctk.CTkFrame(self, fg_color=BG_PANEL, corner_radius=12, border_width=1, border_color=BORDER)
+        head.pack(fill="x", padx=14, pady=(14, 8))
+        ctk.CTkLabel(
+            head, text="OpenHive Pro", font=ctk.CTkFont(family=FONT_FAMILY, size=22, weight="bold"), text_color=AMBER,
+        ).pack(side="left", padx=(14, 10), pady=12)
+        ctk.CTkLabel(
+            head, text=PRO_PRICE, font=ctk.CTkFont(family=FONT_FAMILY, size=18, weight="bold"), text_color=GREEN,
+        ).pack(side="left")
+
+        self.lbl_status = ctk.CTkLabel(self, text="", font=ctk.CTkFont(family=FONT_FAMILY, size=13, weight="bold"))
+        self.lbl_status.pack(anchor="w", padx=18, pady=(2, 8))
+
+        card = ctk.CTkFrame(self, fg_color=BG_CARD, corner_radius=12, border_width=1, border_color=BORDER)
+        card.pack(fill="both", expand=True, padx=14, pady=4)
+        ctk.CTkLabel(
+            card, text="Included in Pro ($15/month):", font=ctk.CTkFont(family=FONT_FAMILY, size=14, weight="bold"),
+            text_color=TEXT, anchor="w",
+        ).pack(fill="x", padx=14, pady=(12, 6))
+        icons = ["🎮", "🌐", "💻", "🕹", "🏗"]
+        for icon, title in zip(icons, PRO_INCLUDES):
+            row = ctk.CTkFrame(card, fg_color="transparent")
+            row.pack(fill="x", padx=14, pady=4)
+            ctk.CTkLabel(row, text=f"{icon}  {title}", font=ctk.CTkFont(family=FONT_FAMILY, size=13, weight="bold"), text_color=CYAN, anchor="w").pack(anchor="w")
+            ctk.CTkLabel(
+                row, text=PRO_CAPABILITY_DETAILS.get(title, ""), font=ctk.CTkFont(family=FONT_FAMILY, size=11),
+                text_color=TEXT_MUTED, wraplength=570, justify="left", anchor="w",
+            ).pack(anchor="w", padx=(26, 0))
+
+        ctk.CTkLabel(
+            self,
+            text=(
+                "Open-source desktop build: switching plans unlocks the tier on this PC (card checkout is not connected).\n"
+                "Kill switches (STOP SWARM, Ctrl+Alt+S, mouse corner failsafe) and No-disturb rules work on every plan."
+            ),
+            font=ctk.CTkFont(family=FONT_FAMILY, size=10), text_color=TEXT_MUTED, justify="left", anchor="w",
+        ).pack(fill="x", padx=16, pady=(8, 4))
+
+        btns = ctk.CTkFrame(self, fg_color="transparent")
+        btns.pack(fill="x", padx=14, pady=(6, 14))
+        ctk.CTkButton(
+            btns, text="Activate Pro ($15/month)", fg_color="#15803D", hover_color="#166534", height=38,
+            font=ctk.CTkFont(family=FONT_FAMILY, size=12, weight="bold"),
+            command=lambda: self._choose("pro"),
+        ).pack(side="left", padx=(0, 8))
+        ctk.CTkButton(
+            btns, text="Switch to Test (Free)", fg_color=BG_INPUT, hover_color=BORDER, height=38,
+            command=lambda: self._choose("test"),
+        ).pack(side="left", padx=(0, 8))
+        ctk.CTkButton(btns, text="Close", width=90, height=38, fg_color=BG_CARD, hover_color=BORDER, command=self.destroy).pack(side="right")
+
+        self.protocol("WM_DELETE_WINDOW", self.destroy)
+        self._refresh()
+
+    def _refresh(self) -> None:
+        from ..plan import PRO_LABEL, TEST_LABEL, is_pro
+
+        if is_pro(self.config):
+            self.lbl_status.configure(text=f"Current plan: {PRO_LABEL} — ACTIVE (all 5 abilities unlocked)", text_color=GREEN)
+        else:
+            self.lbl_status.configure(text=f"Current plan: {TEST_LABEL} — Pro abilities locked", text_color=AMBER)
+
+    def _choose(self, tier: str) -> None:
+        self.app.set_plan_tier(tier)
+        self._refresh()

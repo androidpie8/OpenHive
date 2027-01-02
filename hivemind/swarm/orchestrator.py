@@ -811,6 +811,12 @@ class SwarmManager:
         if self.guard.kill_event.is_set() or agent.stop_event.is_set():
             return "Action blocked: kill switch or stop signal is active."
 
+        from ..plan import blocked_ability
+
+        blocked = blocked_ability(tool_name, self.config)
+        if blocked:
+            return blocked
+
         # No-disturb mode: prevent agents from taking over the active desktop (mouse/keyboard/window switching).
         if bool(self.config.get("no_disturb_background_mode", False)):
             intrusive_desktop = {
@@ -1032,6 +1038,10 @@ class SwarmManager:
             })
             if sender is not None:
                 sender.result = message
+            now = time.time()
+            if now - self._last_notify_ts > 20.0:
+                self._last_notify_ts = now
+                self.bus.publish({"type": "agent_spoke_user", "name": sender_name, "text": message[:180]})
             return "Message delivered to your human Team Leader."
 
         # 2) Broadcast to all teammates
@@ -1064,7 +1074,8 @@ class SwarmManager:
 
         self.post_chat(sender_name, message, color=sender_color, sender_id=sender_id, to=target.name, kind="peer")
         self.speak_on_cursor(sender, message, to_name=target.name)
-        self.cursor_hub.link(sender.id, target.id, message, color=sender_color)
+        if sender is not None:
+            self.cursor_hub.link(sender.id, target.id, message, color=sender_color)
 
         if target.is_thread_alive() and not target.stop_event.is_set():
             if hop <= 16:
@@ -1416,7 +1427,15 @@ class SwarmManager:
 
     def set_free_time(self, enabled: bool, seed: bool = True) -> tuple[bool, str]:
         """Toggle Free-Time Mode. When enabled with no live teammates, seeds a small free-time crew."""
+        from ..plan import is_pro, pro_block_message
+
         enabled = bool(enabled)
+        if enabled and not is_pro(self.config):
+            self.free_time_enabled = False
+            self.config.set("free_time_enabled", False)
+            self.free_time_note = ""
+            self.bus.publish({"type": "free_time_changed", "enabled": False})
+            return False, pro_block_message("free_time")
         self.free_time_enabled = enabled
         self.config.set("free_time_enabled", enabled)
         self._free_time_next = 0.0

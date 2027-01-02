@@ -1,6 +1,35 @@
-# OpenHive — AI Agent Swarm Command Center
+# OpenHive Pro — AI Agent Swarm Command Center
 
-A native Windows 11 desktop application (dark CustomTkinter GUI) that runs a **Commander** plus parallel **specialist AI agents** controlling your PC — files, apps & windows, browser & web research, and scripts/automation — with local inference on your laptop's **Qualcomm Hexagon NPU**.
+This repository is the **OpenHive Pro-tier build**, which includes the switchable **Pro Mode ($15/month)** plan tier alongside the free **Test (Free)** tier.
+
+## Pro Mode — $15/month
+
+**Pro ($15/month)** unlocks all five Pro abilities:
+
+| Included in Pro | What it unlocks |
+|---|---|
+| **Free-Time Mode** | Idle teammates pursue their own interests, explore, and create on their own when nothing is assigned (Team Chat → **Free-Time Mode** switch, or Settings). |
+| **Website access** | `web_search`, `fetch_page`, and `open_url` — web search, reading pages, and opening sites in your browser. |
+| **Coding-Abilities** | `run_python` and `run_powershell` — writing and executing Python code and PowerShell automation. |
+| **Gaming-Abilities** | Desktop control for playing/interacting with apps & games: open/focus windows, mouse movement & clicks, keyboard keys & typing, scrolling, screenshots, OCR text clicking, and virtual desktops. |
+| **Building abilities** | `write_file`, `append_file`, `create_folder`, `move_file`, `copy_file`, and `delete_to_recycle` — creating and modifying real files and projects. |
+
+### Switching plans (tier option)
+
+- **Pro ($15/month) is active by default** in this Pro build (`plan_tier: "pro"` in `config.py`).
+- To switch plans on this PC, either:
+  1. Click the **Plan button** on the right of the **Team Chat** bar (`★ Pro Mode ACTIVE ($15/mo)` / `Upgrade · Pro $15/mo`) to open the **OpenHive Pro — $15/month** dialog, or
+  2. Open **Settings → Swarm & Safety → Plan (tier option)** and pick **`Pro ($15/month)`** or **`Test (Free)`**, then click **Save Swarm & Safety Settings**.
+- On **Test (Free)**:
+  - File reading, directory listing, team chat, blackboard, Team Tasks, and swarm coordination stay available.
+  - The five Pro abilities above are blocked at tool execution and for Free-Time Mode; agents get a clear message telling you how to switch to Pro.
+  - Switching back to **Pro ($15/month)** immediately unlocks all five again.
+- **Billing note:** this open-source desktop build stores the chosen plan locally on the PC (`plan_tier` in `~/.hivemind/config.json`). **Card checkout is not connected** — `$15/month` is the listed Pro tier price, and choosing Pro in the dialog or Settings is the unlock for now.
+- **Safety is identical on every plan:** STOP SWARM, global `Ctrl+Alt+S`, the `(0,0)` PyAutoGUI corner failsafe, approval policies, and No-disturb background mode always work.
+
+---
+
+A native Windows 11 desktop application (dark CustomTkinter GUI) that runs a **Commander** plus parallel **persistent specialist AI agents** controlling your PC — files, apps & windows, browser & web research, and scripts/automation — with local inference on your laptop's **Qualcomm Hexagon NPU**.
 
 Built and tuned specifically for **ASUS Vivobook 16 (Snapdragon X X126100 ARM64, Hexagon HTP v73, 8 GB RAM)**.
 
@@ -8,7 +37,7 @@ Built and tuned specifically for **ASUS Vivobook 16 (Snapdragon X X126100 ARM64,
 
 ## Quick Start
 
-Double-click **`OpenHive.bat`** (or `OpenHive.bat` for compatibility) on your desktop / in this folder.
+Double-click **`OpenHive.bat`** (or legacy `HiveMind.bat` for compatibility) on your desktop / in this folder.
 
 Or from PowerShell:
 ```powershell
@@ -23,13 +52,13 @@ python run_hivemind.py
    - Click **`▶ Start NPU Server`** in the top bar.
    - GenieX starts at `http://127.0.0.1:18181/v1` (OpenAI-compatible), loading `HTP0` (Hexagon NPU) via `llama_cpp` with `mmap` weights, 6144-token context, and `--think=false`.
    - Model load on first inference takes ~3–5s; afterwards prompt processing runs at **~800–2,000 tok/s** and decoding at **~40+ tok/s** on the NPU.
-2. **Try a mission** (safety policy defaults to **Approve Everything**):
+2. **Try a mission** (safety policy defaults to **Autopilot**):
    - Click a preset button like **Summarize Downloads**, **Notepad GUI Test**, **Web Research Note**, or **PC Health Report**, or type your own mission and press **Launch Mission** (`Ctrl+Enter`).
-   - Each action an agent wants to perform appears as a card in the **Approval Inbox** (right panel) — review, **Edit** arguments, **Approve**, **Deny** (with optional feedback to the agent), or use **Approve All / Deny All**.
+   - Depending on the Safety Policy, actions appear as cards in the **Approval Inbox** (right panel) — review, **Edit** arguments, **Approve**, **Deny** (with optional feedback to the agent), or use **Approve All / Deny All**.
    - Switch **Safety Policy** dropdown to:
-     - **Approve Everything** (default): every file, window, web and script action asks you first.
+     - **Approve Everything**: every file, window, web and script action asks you first.
      - **Balanced (reads auto)**: read-only actions run automatically; writes, clicks, and scripts still ask you.
-     - **Autopilot**: all actions run automatically (kill switches remain active).
+     - **Autopilot** (default): all actions run automatically (kill switches remain active).
 3. **Instant No-Model Demo:** click **`🧪 Try Demo Swarm`** to switch to built-in Demo Mode — a simulated LLM drives your real PC tools so you can see swarm spawning, approvals, topology, and blackboard in action without starting any model server.
 
 ---
@@ -56,13 +85,14 @@ OpenHive
 ├── run_hivemind.py / OpenHive.bat    Launchers (clear SSLKEYLOGFILE, DPI awareness)
 ├── hivemind/
 │   ├── npu.py                        Hexagon NPU hardware detection, GenieX server manager, /metrics + HTP tok/s telemetry
-│   ├── config.py                     Persistent settings (~/.hivemind/config.json)
+│   ├── config.py                     Persistent settings (~/.hivemind/config.json, includes plan_tier)
+│   ├── plan.py                       Pro ($15/month) vs Test (Free) tier definitions and tool/Free-Time gating
 │   ├── llm/                          OpenAI-compatible client (GenieX/custom), Ollama client, JSON-tool fallback, Mock clients
 │   ├── safety/                       Approval queue (everything/balanced/autopilot) + SafetyGuard (hotkey, failsafe, child kill)
 │   ├── tools/                        Sandboxed-to-role tools: files (Recycle Bin deletes), desktop (pywinauto/pyautogui/WinRT OCR), web, system
 │   ├── swarm/                        EventBus, Blackboard, role definitions, Agent loop, SwarmManager orchestrator
 │   └── ui/                           CustomTkinter Mission Control: topology canvas, agent cards, approval inbox, live desktop preview
-└── tests/test_core.py                22 unit tests (approvals, kill switch, JSON tools, swarm, file safety, failsafe)
+└── tests/test_core.py                34 unit tests (approvals, kill switch, JSON tools, swarm, file safety, failsafe, Pro tier)
 ```
 
 ### Specialist Roles

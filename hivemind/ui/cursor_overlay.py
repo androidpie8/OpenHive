@@ -87,12 +87,26 @@ class CursorOverlay:
         except Exception:
             pass
 
+    def _configure_win32_sigs(self) -> None:
+        u32 = ctypes.windll.user32
+        u32.GetParent.argtypes = [ctypes.c_void_p]
+        u32.GetParent.restype = ctypes.c_void_p
+        u32.ShowWindow.argtypes = [ctypes.c_void_p, ctypes.c_int]
+        u32.ShowWindow.restype = ctypes.c_bool
+        u32.SetWindowPos.argtypes = [
+            ctypes.c_void_p, ctypes.c_void_p,
+            ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int,
+            ctypes.c_uint,
+        ]
+        u32.SetWindowPos.restype = ctypes.c_bool
+
     def _hwnd(self) -> int:
         if self._win is None:
             return 0
         try:
+            self._configure_win32_sigs()
             h = int(self._win.winfo_id())
-            parent = ctypes.windll.user32.GetParent(h)
+            parent = ctypes.windll.user32.GetParent(ctypes.c_void_p(h))
             return int(parent) if parent else h
         except Exception:
             return 0
@@ -103,6 +117,7 @@ class CursorOverlay:
             return
         try:
             u32 = ctypes.windll.user32
+            self._configure_win32_sigs()
             GWL_EXSTYLE = -20
             WS_EX_LAYERED = 0x00080000
             WS_EX_TRANSPARENT = 0x00000020
@@ -118,16 +133,19 @@ class CursorOverlay:
             except Exception:
                 get_long = u32.GetWindowLongW
                 set_long = u32.SetWindowLongW
-            style = int(get_long(hwnd, GWL_EXSTYLE) or 0)
+            style = int(get_long(ctypes.c_void_p(hwnd), GWL_EXSTYLE) or 0)
             style |= WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW
-            set_long(hwnd, GWL_EXSTYLE, style)
+            set_long(ctypes.c_void_p(hwnd), GWL_EXSTYLE, ctypes.c_void_p(style))
             # Position on all monitors as a topmost, no-activate tool window
-            HWND_TOPMOST = -1
+            HWND_TOPMOST = ctypes.c_void_p(-1)
             SWP_NOSIZE = 0x0001
             SWP_NOMOVE = 0x0002
             SWP_NOACTIVATE = 0x0010
             SWP_FRAMECHANGED = 0x0020
-            SWP_SHOWWINDOW = 0x0040
+            u32.SetWindowPos(
+                ctypes.c_void_p(hwnd), HWND_TOPMOST, 0, 0, 0, 0,
+                SWP_NOSIZE | SWP_NOMOVE | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+            )
             self._style_applied = True
         except Exception as e:
             print(f"[HiveMind Overlay] style error: {e}")
@@ -141,9 +159,9 @@ class CursorOverlay:
             hwnd = self._hwnd()
             if hwnd:
                 u32 = ctypes.windll.user32
-                u32.ShowWindow(hwnd, 4)  # SW_SHOWNOACTIVATE
+                u32.ShowWindow(ctypes.c_void_p(hwnd), 4)  # SW_SHOWNOACTIVATE
                 u32.SetWindowPos(
-                    hwnd, -1, 0, 0, 0, 0,
+                    ctypes.c_void_p(hwnd), ctypes.c_void_p(-1), 0, 0, 0, 0,
                     0x0001 | 0x0002 | 0x0010 | 0x0040,  # NOSIZE|NOMOVE|NOACTIVATE|SHOWWINDOW
                 )
         except Exception:
@@ -155,7 +173,7 @@ class CursorOverlay:
         try:
             hwnd = self._hwnd()
             if hwnd:
-                ctypes.windll.user32.ShowWindow(hwnd, 0)  # SW_HIDE
+                ctypes.windll.user32.ShowWindow(ctypes.c_void_p(hwnd), 0)  # SW_HIDE
         except Exception:
             pass
 
@@ -213,8 +231,9 @@ class CursorOverlay:
         snap = self.hub.snapshot()
         if not snap.get("enabled"):
             if self._style_applied:
-                # Hide the canvas contents only; leave window mapped (cheap)
                 cv.delete("all")
+                if self._win.winfo_viewable():
+                    self.hide()
             return
         if not self._style_applied:
             self._apply_win32_styles()
@@ -339,7 +358,7 @@ class CursorOverlay:
         font = self._font_bubble or ("Segoe UI", 9)
         # estimate wrapped height using the real font metrics
         try:
-            f = tkfont.Font(font=font)
+            f = font if isinstance(font, tkfont.Font) else tkfont.Font(font=font)
             lines = 0
             for para in text.split("\n"):
                 words = para.split(" ")

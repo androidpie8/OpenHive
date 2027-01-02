@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import customtkinter as ctk
 
-from .theme import BG_CARD, BORDER, CYAN, FONT_FAMILY, TEXT_MUTED
+from .theme import BG_CARD, BORDER, CYAN, FONT_FAMILY, GREEN, TEXT_MUTED
 
 
 class StatusBadge(ctk.CTkLabel):

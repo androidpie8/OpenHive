@@ -53,6 +53,7 @@ def make_cfg(tmpdir: Path, **overrides) -> Config:
         "hotkey_enabled": False,
         "idle_auto_work_enabled": False,
         "free_time_enabled": False,
+        "plan_tier": "pro",
         "keep_awake_enabled": False,
         "launch_at_startup": False,
     }, save=False)
@@ -424,13 +425,18 @@ class TestNpuMonitorAndConfig(unittest.TestCase):
             bubbles = [m for m in events if m.get("type") == "cursor_event" and m.get("action") == "bubble"]
             self.assertTrue(any(m.get("agent_id") == agent.id and "build" in (m.get("text") or "").lower() for m in bubbles))
             swarm.stop_all_agents()
+            swarm.close()
 
     def test_task_tools_visible_to_files_role(self):
-        swarm = SwarmManager(make_cfg(Path(tempfile.mkdtemp())))
-        names = set(swarm.registry.names())
-        for tool in ("TaskCreate", "TaskList", "TaskGet", "TaskUpdate", "SendMessage", "TalkToUser"):
-            self.assertIn(tool, names)
-        swarm.stop_all_agents()
+        from hivemind.swarm.roles import get_role_tool_names
+
+        with tempfile.TemporaryDirectory() as td:
+            swarm = SwarmManager(make_cfg(Path(td)))
+            names = set(get_role_tool_names("files", swarm.registry))
+            for tool in ("TaskCreate", "TaskList", "TaskGet", "TaskUpdate", "SendMessage", "TalkToUser"):
+                self.assertIn(tool, names)
+            swarm.stop_all_agents()
+            swarm.close()
 
 
 class TestIdleAutoWork(unittest.TestCase):
@@ -446,27 +452,204 @@ class TestIdleAutoWork(unittest.TestCase):
             self.assertTrue(wait_until(lambda: agent.status == "idle" and agent.result == "Ready.", timeout=10))
             swarm._last_idle_wake = 0.0
             swarm.user_is_idle = True
-            # force supervisor logic once by simulating the condition
             with swarm._lock:
                 idle_agents = [a for a in swarm.agents.values() if a.status == "idle" and a.is_thread_alive() and not a.stop_event.is_set()]
             self.assertTrue(idle_agents)
-            # call internal wake path directly to avoid timing flakiness
             swarm._idle_cycles_since_return = 1
             swarm._last_idle_sig = ""
-            now = time.time()
-            # build prompt and wake like supervisor would
             agent.add_inbox_message("System (idle auto-work)", "IDLE AUTO-WORK WAVE: test wake", hop=0)
             self.assertTrue(wait_until(lambda: "checked in during idle time" in (agent.result or "").lower(), timeout=10))
             swarm.stop_all_agents()
+            swarm.close()
 
     def test_free_time_mode_toggle(self):
-        swarm = SwarmManager(make_cfg(Path(tempfile.mkdtemp())))
-        self.assertFalse(swarm.free_time_enabled)
-        swarm.set_free_time(True)
-        self.assertTrue(swarm.free_time_enabled)
-        self.assertTrue(swarm.config.get("free_time_enabled"))
-        swarm.set_free_time(False)
-        self.assertFalse(swarm.free_time_enabled)
-        swarm.stop_all_agents()
+        with tempfile.TemporaryDirectory() as td:
+            swarm = SwarmManager(make_cfg(Path(td)))
+            self.assertFalse(swarm.free_time_enabled)
+            swarm.set_free_time(True, seed=False)
+            self.assertTrue(swarm.free_time_enabled)
+            self.assertTrue(swarm.config.get("free_time_enabled"))
+            swarm.set_free_time(False)
+            self.assertFalse(swarm.free_time_enabled)
+            swarm.stop_all_agents()
+            swarm.close()
+
+
+class TestCollaborationAndCursors(unittest.TestCase):
+    def test_persistent_peer_messaging_and_team_tasks(self):
+        with tempfile.TemporaryDirectory() as td:
+            swarm = SwarmManager(make_cfg(Path(td)))
+            swarm.set_custom_client(ScriptedMockClient([
+                LLMResult(content="Alice ready."),
+                LLMResult(content="Bob ready."),
+                LLMResult(content="Bob received Alice's note."),
+            ]))
+            a1, _ = swarm.create_agent("files", "Start Alice", name="Alice")
+            a2, _ = swarm.create_agent("files", "Start Bob", name="Bob")
+            self.assertTrue(wait_until(lambda: a1.status == "idle" and a2.status == "idle", timeout=10))
+
+            res = swarm.send_peer_message(a1.id, "Bob", "Please check the workspace note", hop=1)
+            self.assertIn("delivered", res.lower())
+            self.assertTrue(wait_until(lambda: "received alice" in (a2.result or "").lower(), timeout=10))
+
+            # Missing sender should not crash on cursor_hub.link
+            res2 = swarm.send_peer_message("", "Bob", "System check", hop=1)
+            self.assertIn("delivered", res2.lower())
+
+            t = swarm.create_team_task("Organize notes", description="Sort workspace", owner="Alice", auto_wake=False)
+            ok, _ = swarm.update_team_task(t["id"], status="completed", result="Sorted.")
+            self.assertTrue(ok)
+            self.assertEqual(swarm.list_team_tasks("completed")[0]["id"], t["id"])
+            swarm.stop_all_agents()
+            swarm.close()
+
+    def test_cursor_hub_speech_bubbles_and_idle_drift(self):
+        from hivemind.cursor_hub import CursorHub
+
+        hub = CursorHub()
+        hub.ensure("A1", "Spark", "#22D3EE", "idle")
+        snap0 = hub.snapshot()
+        hx, hy = snap0["cursors"][0]["x"], snap0["cursors"][0]["y"]
+        hub.move_to("A1", 900, 500, action="click", real=True)
+        hub.speak("A1", "Hello Team Leader!", to_name="You", duration=5.0)
+        snap1 = hub.snapshot()
+        c = snap1["cursors"][0]
+        self.assertEqual(c["bubble"], "Hello Team Leader!")
+        self.assertEqual(c["bubble_to"], "You")
+        hub._cursors["A1"]["last_real_ts"] = time.time() - 10.0
+        hub.snapshot()
+        self.assertAlmostEqual(hub._cursors["A1"]["tx"], hx, delta=1.0)
+        self.assertAlmostEqual(hub._cursors["A1"]["ty"], hy, delta=1.0)
+
+    def test_input_arbiter_fifo(self):
+        from hivemind.tools.input_arbiter import InputArbiter
+
+        arb = InputArbiter()
+        order = []
+        started = threading.Event()
+
+        def first():
+            with arb.hold("A1", "One", "click"):
+                order.append("A1")
+                started.set()
+                time.sleep(0.15)
+
+        def second():
+            started.wait(timeout=2.0)
+            with arb.hold("A2", "Two", "type"):
+                order.append("A2")
+
+        t1 = threading.Thread(target=first)
+        t2 = threading.Thread(target=second)
+        t1.start()
+        t2.start()
+        t1.join(timeout=3.0)
+        t2.join(timeout=3.0)
+        self.assertEqual(order, ["A1", "A2"])
+
+    def test_no_disturb_blocks_desktop_control(self):
+        with tempfile.TemporaryDirectory() as td:
+            swarm = SwarmManager(make_cfg(Path(td), approval_mode="autopilot", no_disturb_background_mode=True))
+            agent, _ = swarm.create_agent("desktop", "Test", auto_start=False)
+            out = swarm.execute_tool_call(agent, "click_at", {"x": 200, "y": 200})
+            self.assertIn("No-disturb", out)
+            swarm.stop_all_agents()
+            swarm.close()
+
+
+class TestProPlan(unittest.TestCase):
+    def test_price_and_five_includes_and_labels(self):
+        from hivemind.plan import (
+            PRO_INCLUDES, PRO_LABEL, PRO_PRICE, TEST_LABEL,
+            label_for_tier, tier_from_label,
+        )
+
+        self.assertEqual(PRO_PRICE, "$15/month")
+        for expected in (
+            "Free-Time Mode", "Website access", "Coding-Abilities",
+            "Gaming-Abilities", "Building abilities",
+        ):
+            self.assertIn(expected, PRO_INCLUDES)
+        self.assertEqual(tier_from_label(PRO_LABEL), "pro")
+        self.assertEqual(tier_from_label(TEST_LABEL), "test")
+        self.assertEqual(label_for_tier("pro"), PRO_LABEL)
+        self.assertEqual(label_for_tier("test"), TEST_LABEL)
+
+    def test_blocked_ability_mapping_and_unlock(self):
+        from hivemind.plan import blocked_ability, is_pro
+
+        with tempfile.TemporaryDirectory() as td:
+            cfg = make_cfg(Path(td), plan_tier="test")
+            self.assertFalse(is_pro(cfg))
+            self.assertIn("Website access", blocked_ability("web_search", cfg))
+            self.assertIn("Website access", blocked_ability("fetch_page", cfg))
+            self.assertIn("Website access", blocked_ability("open_url", cfg))
+            self.assertIn("Coding", blocked_ability("run_python", cfg))
+            self.assertIn("Coding", blocked_ability("run_powershell", cfg))
+            self.assertIn("Gaming", blocked_ability("click_at", cfg))
+            self.assertIn("Gaming", blocked_ability("press_keys", cfg))
+            self.assertIn("Building", blocked_ability("write_file", cfg))
+            self.assertIn("Building", blocked_ability("create_folder", cfg))
+            self.assertIsNone(blocked_ability("read_file", cfg))
+            self.assertIsNone(blocked_ability("list_directory", cfg))
+            self.assertIsNone(blocked_ability("TalkToUser", cfg))
+
+            cfg.set("plan_tier", "pro", save=False)
+            self.assertTrue(is_pro(cfg))
+            self.assertIsNone(blocked_ability("web_search", cfg))
+            self.assertIsNone(blocked_ability("run_powershell", cfg))
+            self.assertIsNone(blocked_ability("click_at", cfg))
+            self.assertIsNone(blocked_ability("write_file", cfg))
+
+    def test_free_time_requires_pro_plan(self):
+        with tempfile.TemporaryDirectory() as td:
+            swarm = SwarmManager(make_cfg(Path(td), plan_tier="test"))
+            try:
+                ok, msg = swarm.set_free_time(True, seed=False)
+                self.assertFalse(ok)
+                self.assertIn("Free-Time", msg)
+                self.assertFalse(swarm.free_time_enabled)
+                self.assertFalse(swarm.config.get("free_time_enabled"))
+
+                swarm.config.set("plan_tier", "pro", save=False)
+                ok, _ = swarm.set_free_time(True, seed=False)
+                self.assertTrue(ok)
+                self.assertTrue(swarm.free_time_enabled)
+
+                # Downgrading to Test turns Free-Time back off
+                swarm.config.set("plan_tier", "test", save=False)
+                ok_off, _ = swarm.set_free_time(False, seed=False)
+                self.assertTrue(ok_off)
+                self.assertFalse(swarm.free_time_enabled)
+            finally:
+                swarm.stop_all_agents()
+                swarm.close()
+
+    def test_execute_tool_call_enforces_plan(self):
+        with tempfile.TemporaryDirectory() as td:
+            swarm = SwarmManager(make_cfg(Path(td), plan_tier="test", approval_mode="autopilot"))
+            try:
+                agent, _ = swarm.create_agent("generalist", "Test plan gate", auto_start=False)
+                out_web = swarm.execute_tool_call(agent, "web_search", {"query": "open source"})
+                self.assertIn("Pro Mode", out_web)
+                self.assertIn("Website access", out_web)
+
+                out_code = swarm.execute_tool_call(agent, "run_python", {"code": "print(1)"})
+                self.assertIn("Coding", out_code)
+
+                out_game = swarm.execute_tool_call(agent, "click_at", {"x": 400, "y": 400})
+                self.assertIn("Gaming", out_game)
+
+                out_build = swarm.execute_tool_call(agent, "write_file", {"path": "x.txt", "content": "hi"})
+                self.assertIn("Building", out_build)
+
+                # Non-Pro tools are not blocked by the plan gate
+                out_read = swarm.execute_tool_call(agent, "system_info", {})
+                self.assertNotIn("Pro Mode", out_read)
+            finally:
+                swarm.stop_all_agents()
+                swarm.close()
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

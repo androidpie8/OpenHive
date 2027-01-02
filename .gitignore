@@ -19,3 +19,5 @@ desktop.ini
 dist/
 build/
 .hivemind/
+realtime-object-detection/
+.env
